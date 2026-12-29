@@ -1567,6 +1567,36 @@ fn map(ui: &Ui, p: Point) -> Option<Point> {
     .ok()?
     .map(p)
 }
+fn image_rect(ui: &Ui) -> Option<Rect> {
+    let mut rect = RECT::default(); // SAFETY: UI-owned preview rectangle output.
+    unsafe {
+        GetClientRect(ui.preview, &mut rect).ok()?;
+    }
+    let stream = Size {
+        width: ui.video.status.width as f64,
+        height: ui.video.status.height as f64,
+    };
+    let mapper = Mapper::new(
+        Rect {
+            origin: Point { x: 0.0, y: 0.0 },
+            size: Size {
+                width: rect.right as f64,
+                height: rect.bottom as f64,
+            },
+        },
+        stream,
+        stream,
+        Rotation::from_quarters(ui.rotation as u32),
+        Rotation::R0,
+        if ui.config.display == DisplayChoice::OneToOne {
+            ScaleMode::OneToOne
+        } else {
+            ScaleMode::Fit
+        },
+    )
+    .ok()?;
+    Some(mapper.image_rect())
+}
 fn preview_input(ui: &mut Ui, message: u32, wparam: WPARAM, lparam: LPARAM) {
     let point = Point {
         x: (lparam.0 as u16 as i16) as f64,
@@ -1627,15 +1657,17 @@ fn preview_input(ui: &mut Ui, message: u32, wparam: WPARAM, lparam: LPARAM) {
         } else if message == WM_LBUTTONDOWN && ui.config.control_enabled && ui.control.is_ready() {
             if let Some(mapped) = map(ui, point) {
                 if ui.control.backend() == Backend::BluetoothMouse {
-                    let mut rect = RECT::default();
                     let mut origin = windows::Win32::Foundation::POINT::default();
-                    if GetClientRect(ui.host, &mut rect).is_ok()
-                        && ClientToScreen(ui.host, &mut origin).as_bool()
+                    // Capture exactly the picture, so black bars are not part of the pointer range.
+                    if let Some(image) = image_rect(ui)
+                        && ClientToScreen(ui.preview, &mut origin).as_bool()
                     {
-                        rect.left += origin.x;
-                        rect.right += origin.x;
-                        rect.top += origin.y;
-                        rect.bottom += origin.y;
+                        let rect = RECT {
+                            left: origin.x + image.origin.x.round() as i32,
+                            top: origin.y + image.origin.y.round() as i32,
+                            right: origin.x + (image.origin.x + image.size.width).round() as i32,
+                            bottom: origin.y + (image.origin.y + image.size.height).round() as i32,
+                        };
                         ui.control.capture(ui.window, rect);
                     }
                 } else {

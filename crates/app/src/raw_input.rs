@@ -41,6 +41,7 @@ struct Shared {
 struct Context {
     shared: Arc<Shared>,
     owner: usize,
+    bounds: RECT,
     buttons: u8,
     modifiers: u8,
     keys: [u8; 6],
@@ -68,6 +69,7 @@ impl RawInput {
                     let mut context = Box::new(Context {
                         shared: state.clone(),
                         owner: 0,
+                        bounds: RECT::default(),
                         buttons: 0,
                         modifiers: 0,
                         keys: [0; 6],
@@ -211,6 +213,21 @@ impl Drop for RawInput {
         self.stop();
     }
 }
+/// Store where the cursor is inside the video, scaled to 0..32767.
+fn track(bounds: RECT) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    // SAFETY: Scalar output for the current cursor position.
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return;
+    }
+    let scale = |v: i32, low: i32, high: i32| {
+        let span = i64::from((high - low - 1).max(1));
+        (i64::from(v - low).clamp(0, span) * 32767 / span) as u32
+    };
+    let x = scale(p.x, bounds.left, bounds.right);
+    let y = scale(p.y, bounds.top, bounds.bottom);
+    imirror_input_ble::POINTER.store(x | (y << 16), Ordering::Relaxed);
+}
 fn register(window: HWND, captured: bool) -> windows::core::Result<()> {
     let flags = if captured {
         RIDEV_INPUTSINK | RIDEV_NOLEGACY
@@ -268,6 +285,8 @@ impl Context {
             return;
         }
         self.owner = request.owner;
+        self.bounds = request.bounds;
+        track(self.bounds);
         // Taking capture is not a remote button press. In particular, a late UI
         // capture request must not recreate a DOWN whose physical UP already passed.
         self.buttons = 0;
@@ -345,14 +364,16 @@ impl Context {
                 .metrics
                 .extract
                 .record(extracted.saturating_sub(received));
-            self.shared.mailbox.mouse(
-                mouse.lLastX,
-                mouse.lLastY,
-                self.buttons,
-                0,
-                received,
-                extracted,
-            );
+            track(self.bounds);
+            // Movement now only signals "send the current position".
+            let moved = if mouse.lLastX != 0 || mouse.lLastY != 0 {
+                100
+            } else {
+                0
+            };
+            self.shared
+                .mailbox
+                .mouse(moved, moved, self.buttons, 0, received, extracted);
             for (down, up, mask) in [
                 (RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP, 1),
                 (RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP, 2),
